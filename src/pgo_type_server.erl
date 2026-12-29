@@ -87,7 +87,22 @@ load(_, _, _, _) ->
                           "ORDER BY a.attnum) "
                           "FROM pg_type AS t LEFT JOIN pg_range AS r ON r.rngtypid = t.oid "
                           "OR (t.typbasetype <> 0 AND r.rngtypid = t.typbasetype) "
+                          "LEFT JOIN pg_type AS e ON e.oid = t.typelem AND t.typlen = -1 "
+                          "LEFT JOIN pg_class AS c ON c.oid = coalesce(nullif(t.typrelid, 0), e.typrelid) ",
+                          which_types(),
                           "ORDER BY t.oid"]).
+
+%% PostgreSQL makes a type for the rows of each table and view, those of its
+%% catalog too, and one for arrays of them. Each holds the types of all its
+%% columns, and each pool has a copy of them all, which can take megabytes. An
+%% application that never sends or reads a whole row as one value leaves them out
+%% by setting `table_row_types' of `pgo' to false before it starts a pool. A type
+%% made with CREATE TYPE is always loaded.
+which_types() ->
+    case application:get_env(pgo, table_row_types, true) of
+        true -> "";
+        false -> "WHERE c.oid IS NULL OR c.relkind = 'c' "
+    end.
 
 load_and_update_types(Conn, Pool) ->
     try
