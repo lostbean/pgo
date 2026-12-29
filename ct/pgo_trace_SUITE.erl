@@ -7,7 +7,7 @@
 -include_lib("opentelemetry/include/otel_span.hrl").
 
 all() ->
-    [trace_query, trace_with_parent_query, trace_transaction, no_statement].
+    [trace_query, trace_with_parent_query, trace_transaction, trace_connection_query, no_statement].
 
 init_per_suite(Config) ->
     application:ensure_all_started(pgo),
@@ -117,6 +117,25 @@ trace_transaction(_Config) ->
     ?assertMatch(DbStatement, <<"select '1'::int">>),
     ?assertMatch(DbSystem, <<"postgresql">>),
     ?assertMatch(DbUser, <<"test">>),
+    ok.
+
+%% A client that checks out a connection and runs its own transaction on it
+%% sends each statement to the handler.
+trace_connection_query(_Config) ->
+    {ok, Ref, Conn} = pgo:checkout(default),
+    ?assertMatch(#{command := 'begin'},
+                 pgo_handler:extended_query(Conn, "BEGIN", [], #{})),
+    ?assertMatch(#{rows := [{1}]},
+                 pgo_handler:extended_query(Conn, "select '1'::int", [], #{})),
+    ?assertMatch(#{command := commit},
+                 pgo_handler:extended_query(Conn, "COMMIT", [], #{})),
+    pgo:checkin(Ref, Conn),
+    ?assertEqual([<<"BEGIN">>, <<"select '1'::int">>, <<"COMMIT">>],
+                 [begin
+                      #span{attributes={attributes, 128, infinity, 0, Attributes}} =
+                          ?assertReceive(<<"pgo:query/3">>),
+                      maps:get(<<"db.statement">>, Attributes)
+                  end || _ <- lists:seq(1, 3)]),
     ok.
 
 no_statement(_Config) ->

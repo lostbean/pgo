@@ -12,6 +12,7 @@
          process_active_data/3]).
 
 -include("pgo_internal.hrl").
+-include_lib("opentelemetry_api/include/otel_tracer.hrl").
 
 -define(DEFAULT_HOST, "127.0.0.1").
 -define(DEFAULT_PORT, 5432).
@@ -63,9 +64,20 @@
 extended_query(Socket, Query, Parameters) ->
     extended_query(Socket, Query, Parameters, [], #{queue_time => undefined}).
 
+%% Clients that hold a checked out connection, to run a transaction of their
+%% own, send each statement here and not through `pgo:query/3', so it opens
+%% the span that function opens.
 -spec extended_query(#conn{}, iodata(), list(), map()) -> pgo:result().
-extended_query(Socket, Query, Parameters, Timings) when is_map(Timings) ->
-    extended_query(Socket, Query, Parameters, [], Timings).
+extended_query(Conn=#conn{trace=Trace,
+                          trace_attributes=TraceAttributes,
+                          include_statement_span_attribute=IncludeStatement},
+               Query, Parameters, Timings) when is_map(Timings) ->
+    ?with_span(<<"pgo:query/3">>, #{is_recording => Trace,
+                                    attributes => [{<<"db.statement">>, iolist_to_binary(Query)}
+                                                   || IncludeStatement] ++ TraceAttributes},
+               fun(_) ->
+                       extended_query(Conn, Query, Parameters, [], Timings)
+               end).
 
 -spec extended_query(#conn{}, iodata(), list(), pgo:decode_opts(), map()) -> pgo:result().
 extended_query(Socket, Query, Parameters, DecodeOptions, _Timings) ->
